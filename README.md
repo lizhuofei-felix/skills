@@ -1,4 +1,4 @@
-# agent-skills
+# skills
 
 A collection of open-source agent skills for coding agents such as Claude Code, Codex, Cursor and Antigravity. Each skill is a self-contained folder with a `SKILL.md` that tells the agent when and how to use it.
 
@@ -6,30 +6,48 @@ A collection of open-source agent skills for coding agents such as Claude Code, 
 
 ## Layout
 
-One folder per skill:
+Skills live under `skills/`, one folder per skill:
 
 ```
-<skill-name>/
-├── SKILL.md        # required: front matter (name, description) and instructions
-├── scripts/        # optional: helper scripts the skill runs
-└── references/     # optional: extra documents the skill loads on demand
+skills/
+└── <skill-name>/
+    ├── SKILL.md        # required: front matter (name, description) and instructions
+    ├── scripts/        # optional: helper scripts the skill runs
+    └── references/     # optional: extra documents the skill loads on demand
 ```
 
 Python helpers use `uv` and live inside the skill's own folder as a self-contained project (`pyproject.toml`, `uv.lock`, `.python-version`).
 
-## Install a skill
+## Install
 
-Copy the skill's folder into the skills directory of your tool. For example, for Claude Code:
+With the open [skills CLI](https://github.com/vercel-labs/skills):
+
+```sh
+# Choose skills and agents interactively
+npx skills add lizhuofei-felix/skills
+
+# List the skills in this repo without installing
+npx skills add lizhuofei-felix/skills --list
+
+# Install one skill for one agent, user-wide
+npx skills add lizhuofei-felix/skills --skill <skill-name> -a claude-code -g
+```
+
+The repo is private, so the CLI uses the Git, GitHub CLI or SSH authentication you already have configured.
+
+Or copy a skill's folder into the skills directory of your tool. For Claude Code:
 
 ```sh
 # User-level (available in every project)
-cp -R <skill-name> ~/.claude/skills/
+cp -R skills/<skill-name> ~/.claude/skills/
 
 # Project-level (committed with that project)
-cp -R <skill-name> <your-project>/.claude/skills/
+cp -R skills/<skill-name> <your-project>/.claude/skills/
 ```
 
 Other tools (Codex, Cursor, Antigravity) use their own skills directory; check that tool's documentation for the path, then copy the folder there in the same way.
+
+Installing as a Claude Code plugin marketplace is coming with the first skill.
 
 ## Skills
 

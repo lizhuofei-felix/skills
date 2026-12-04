@@ -14,7 +14,8 @@ This repo holds open-source agent skills. `AGENTS.md` is the source of truth; `C
 
 ## Skills
 
-- One skill per top-level folder, named in lowercase kebab-case, with a `SKILL.md` (front matter `name` and `description`). Optional `scripts/` and `references/`.
+- Skills live under the top-level `skills/` folder: one folder per skill, `skills/<skill-name>/`, named in lowercase kebab-case, with a `SKILL.md` (front matter `name` and `description`). Optional `scripts/` and `references/`.
+- `skills/.gitkeep` only keeps the folder in git while it is empty; delete it when the first skill is added.
 - Every skill documents, in its `SKILL.md`:
   - which commands it runs,
   - whether it touches the network (and which hosts),
