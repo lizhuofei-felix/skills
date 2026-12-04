@@ -1,0 +1,21 @@
+{
+  "name": "skills",
+  "owner": {
+    "name": "Li Zhuofei Felix"
+  },
+  "metadata": {
+    "description": "Open-source agent skills",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "prompt-guard",
+      "description": "Pre-ingestion prompt-injection scans for untrusted PDF, HTML, DOCX, PPTX, XLSX, SVG, Markdown and image files",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/prompt-guard"
+      ]
+    }
+  ]
+}

@@ -47,13 +47,20 @@ cp -R skills/<skill-name> <your-project>/.claude/skills/
 
 Other tools (Codex, Cursor, Antigravity) use their own skills directory; check that tool's documentation for the path, then copy the folder there in the same way.
 
-Installing as a Claude Code plugin marketplace is coming with the first skill.
+As a Claude Code plugin marketplace:
+
+```
+/plugin marketplace add lizhuofei-felix/skills
+/plugin install prompt-guard@skills
+```
 
 ## Skills
 
 | Skill | Description | Status |
 | --- | --- | --- |
-| `prompt-guard` | Pre-ingestion prompt-injection scans for untrusted files | Coming soon |
+| [`prompt-guard`](skills/prompt-guard) | Pre-ingestion prompt-injection scans for untrusted PDF, HTML, DOCX, PPTX, XLSX, SVG, Markdown and image files, with an optional pre-tool-use hook | Available |
+
+The `prompt-guard` hook skips text files under the directories listed in the `PROMPT_GUARD_TRUSTED_DIRS` environment variable (paths separated by `os.pathsep`, empty by default). See [its README](skills/prompt-guard/README.md).
 
 ## Safety
 

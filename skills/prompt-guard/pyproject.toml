@@ -1,0 +1,23 @@
+[project]
+name = "prompt-guard"
+version = "0.2.0"
+description = "Deterministic pre-ingestion scanner and tool-call hook for hidden text and prompt injection in PDF, Office, HTML, SVG, image, Markdown and text files."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "beautifulsoup4>=4.12.0",
+    "pdfminer.six>=20260107",
+    "pypdf>=5.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "reportlab>=4.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts", "tests"]
