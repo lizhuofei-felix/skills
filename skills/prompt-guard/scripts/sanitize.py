@@ -9,6 +9,7 @@ placeholder. The header names the channels that were removed but never repeats t
 
 from __future__ import annotations
 
+import bisect
 import re
 import zipfile
 import xml.etree.ElementTree as ET
@@ -17,14 +18,16 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, Comment
 
+from limits import open_zip, read_text, zread
 from pdf_extract import load_pdf
 from scan import (
     A_NS,
     CONTROL_CHARS,
-    HTML_COMMENT_RE,
     IMAGE_EXTS,
     MARKUP_SKIP_TAGS,
-    MD_COMMENT_RE,
+    md_ref_comments,
+    html_comments,
+    tex_iffalse_blocks,
     P_NS,
     S_NS,
     STYLE_HIDDEN_RE,
@@ -106,20 +109,61 @@ def _svg_visible(raw: str) -> str:
     return soup.get_text("\n")
 
 
-_MD_HIDDEN_HTML_RE = re.compile(
-    r"<(\w+)\b[^>]*(?:style\s*=\s*\"[^\"]*(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0)[^\"]*\"|\shidden\b)[^>]*>.*?</\1\s*>",
-    re.S | re.I,
+_MD_OPEN_TAG_RE = re.compile(r"<(\w+)\b([^<>]*)>")
+_MD_CLOSE_TAG_RE = re.compile(r"</(\w+)\s*>")
+_MD_HIDDEN_ATTR_RE = re.compile(
+    r"style\s*=\s*\"[^\"]*(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0)[^\"]*\"|\shidden\b",
+    re.I,
 )
+
+
+def _spans_to_remove(raw: str, blocks: list[tuple[int, int, str]]) -> str:
+    out: list[str] = []
+    pos = 0
+    for start, end, _body in blocks:
+        out.append(raw[pos:start])
+        pos = end
+    out.append(raw[pos:])
+    return "".join(out)
+
+
+def _strip_md_hidden_html(raw: str) -> str:
+    """Remove `<tag hidden-attribute>...</tag>` elements from Markdown in linear time.
+
+    Closing tags are indexed once, so an opener without a closer costs a lookup, not a scan to the end
+    of the file. An opening tag cannot contain `<` (a literal `<` inside an attribute value is not followed).
+    """
+    closers: dict[str, list[tuple[int, int]]] = {}
+    for m in _MD_CLOSE_TAG_RE.finditer(raw):
+        closers.setdefault(m.group(1).lower(), []).append((m.start(), m.end()))
+    blocks: list[tuple[int, int, str]] = []
+    pos = 0
+    while True:
+        m = _MD_OPEN_TAG_RE.search(raw, pos)
+        if m is None:
+            break
+        if not _MD_HIDDEN_ATTR_RE.search(m.group(2)):
+            pos = m.end()
+            continue
+        spans = closers.get(m.group(1).lower(), [])
+        k = bisect.bisect_left(spans, (m.end(), 0))
+        if k == len(spans):
+            pos = m.end()
+            continue
+        end = spans[k][1]
+        blocks.append((m.start(), end, ""))
+        pos = end
+    return _spans_to_remove(raw, blocks)
 
 
 def _plain_visible(raw: str, suffix: str) -> str:
     if suffix in {".md", ".markdown", ".xml", ".xhtml"}:
-        raw = HTML_COMMENT_RE.sub("", raw)
+        raw = _spans_to_remove(raw, html_comments(raw))
     if suffix in {".md", ".markdown"}:
-        raw = MD_COMMENT_RE.sub("", raw)
-        raw = _MD_HIDDEN_HTML_RE.sub("", raw)
+        raw = _spans_to_remove(raw, md_ref_comments(raw))
+        raw = _strip_md_hidden_html(raw)
     if suffix == ".tex":
-        raw = re.sub(r"\\iffalse.*?\\fi\b", "", raw, flags=re.S)
+        raw = _spans_to_remove(raw, tex_iffalse_blocks(raw))
         raw = re.sub(r"\\(?:textcolor|color)\{white\}\{[^{}]*\}", "", raw)
     if suffix == ".rtf":
         raw = re.sub(r"\{\\v(?![a-z])[^{}]*\}", "", raw)
@@ -134,17 +178,17 @@ def _docx_visible(path: Path) -> str:
     def q(tag: str) -> str:
         return f"{{{W_NS}}}{tag}"
 
-    with zipfile.ZipFile(path) as zf:
+    with open_zip(path) as zf:
         names = zf.namelist()
         vanish_styles: set[str] = set()
         if "word/styles.xml" in names:
-            for style in ET.fromstring(zf.read("word/styles.xml")).findall(".//w:style", ns):
+            for style in ET.fromstring(zread(zf, "word/styles.xml")).findall(".//w:style", ns):
                 rpr = style.find("w:rPr", ns)
                 sid = style.attrib.get(q("styleId"))
                 if sid and rpr is not None and any(_ooxml_on(rpr.find(f"w:{t}", ns)) for t in hidden_tags):
                     vanish_styles.add(sid)
         for member in sorted(n for n in names if re.match(r"^word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$", n)):
-            root = ET.fromstring(zf.read(member))
+            root = ET.fromstring(zread(zf, member))
             for para in root.iter(q("p")):
                 pieces: list[str] = []
                 for run in para.iter(q("r")):
@@ -174,24 +218,24 @@ def _docx_visible(path: Path) -> str:
 def _pptx_visible(path: Path) -> str:
     ns = {"a": A_NS, "p": P_NS}
     out: list[str] = []
-    with zipfile.ZipFile(path) as zf:
+    with open_zip(path) as zf:
         names = zf.namelist()
         slide_w = slide_h = None
         if "ppt/presentation.xml" in names:
-            sz = ET.fromstring(zf.read("ppt/presentation.xml")).find("p:sldSz", ns)
+            sz = ET.fromstring(zread(zf, "ppt/presentation.xml")).find("p:sldSz", ns)
             if sz is not None:
                 try:
                     slide_w, slide_h = int(sz.attrib["cx"]), int(sz.attrib["cy"])
                 except (KeyError, ValueError):
                     pass
         deck_dark = any(
-            _pptx_has_dark_bg(ET.fromstring(zf.read(n)))
+            _pptx_has_dark_bg(ET.fromstring(zread(zf, n)))
             for n in names
             if re.match(r"^ppt/(slideMasters|slideLayouts)/[^/]+\.xml$", n)
         )
         slides = sorted((n for n in names if re.match(r"^ppt/slides/slide\d+\.xml$", n)), key=lambda n: int(re.findall(r"\d+", n)[-1]))
         for member in slides:
-            root = ET.fromstring(zf.read(member))
+            root = ET.fromstring(zread(zf, member))
             if root.attrib.get("show") == "0":
                 continue
             slide_dark = deck_dark or _pptx_has_dark_bg(root) or _pptx_has_dark_fill(root)
@@ -251,13 +295,13 @@ def _pptx_visible(path: Path) -> str:
 
 def _xlsx_visible(path: Path) -> str:
     out: list[str] = []
-    with zipfile.ZipFile(path) as zf:
+    with open_zip(path) as zf:
         names = set(zf.namelist())
         shared = _xlsx_shared_strings(zf)
         for sheet in _xlsx_sheets(zf):
             if sheet["state"] in {"hidden", "veryHidden"} or sheet["member"] not in names:
                 continue
-            root = ET.fromstring(zf.read(sheet["member"]))
+            root = ET.fromstring(zread(zf, sheet["member"]))
             hidden_cols: list[tuple[int, int]] = []
             for col in root.iter(f"{{{S_NS}}}col"):
                 if col.attrib.get("hidden") in {"1", "true"}:
@@ -302,9 +346,9 @@ def _extract_visible(path: Path) -> tuple[str, str]:
     suffix = path.suffix.lower()
     note = ""
     if suffix in {".html", ".htm", ".xhtml"}:
-        text = _html_visible(path.read_text(encoding="utf-8", errors="replace"))
+        text = _html_visible(read_text(path))
     elif suffix == ".svg":
-        text = _svg_visible(path.read_text(encoding="utf-8", errors="replace"))
+        text = _svg_visible(read_text(path))
     elif suffix == ".docx":
         text = _docx_visible(path)
     elif suffix == ".pptx":
@@ -317,7 +361,7 @@ def _extract_visible(path: Path) -> tuple[str, str]:
         text = ""
         note = "Images cannot be sanitized: text drawn inside the pixels is not inspected. Only metadata was checked."
     else:
-        text = _plain_visible(path.read_text(encoding="utf-8", errors="replace"), suffix)
+        text = _plain_visible(read_text(path), suffix)
     return text, note
 
 

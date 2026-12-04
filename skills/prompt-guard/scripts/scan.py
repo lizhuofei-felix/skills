@@ -19,6 +19,7 @@ from typing import Iterable
 
 from bs4 import BeautifulSoup, Comment
 
+from limits import ResourceLimitError, open_zip, read_bytes, read_text, zread
 from pdf_extract import PageData, Span, load_pdf, on_page, rect_area, rect_overlap_area
 
 # Zero-width, joiner, and BiDi override control characters
@@ -78,9 +79,97 @@ STYLE_HIDDEN_RE = re.compile(
     r"(?:left|top|margin-left|text-indent)\s*:\s*-\d{3,}px)",
     re.I,
 )
-MD_COMMENT_RE = re.compile(r"\[//\]:\s*#\s*\(([^)]+)\)")
-HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.S)
-XMP_RE = re.compile(rb"<x:xmpmeta\b.*?</x:xmpmeta>", re.S | re.I)
+_MD_COMMENT_OPEN_RE = re.compile(r"\[//\]:\s*#\s*\(")
+_COMMENT_CLOSE_RE = re.compile(r"-->")
+_IFFALSE_CLOSE_RE = re.compile(r"\\fi\b")
+_BRACE_RE = re.compile(r"[{}]")
+_XMP_OPEN_RE = re.compile(rb"<x:xmpmeta\b", re.I)
+_XMP_CLOSE_RE = re.compile(rb"</x:xmpmeta>", re.I)
+
+
+def delimited_blocks(raw: str, opener: str, closer: re.Pattern[str]) -> list[tuple[int, int, str]]:
+    """Non-overlapping `opener ... closer` blocks as (start, end, body), found in linear time.
+
+    Same result as the lazy regex `opener(.*?)closer` with re.S, but an opener without a closer ends
+    the search at once instead of being retried from every later opener (quadratic on hostile input).
+    """
+    blocks: list[tuple[int, int, str]] = []
+    pos = 0
+    while True:
+        start = raw.find(opener, pos)
+        if start < 0:
+            break
+        body_start = start + len(opener)
+        end_match = closer.search(raw, body_start)
+        if end_match is None:
+            break  # nothing can close after this point, so no later opener can match either
+        blocks.append((start, end_match.end(), raw[body_start : end_match.start()]))
+        pos = end_match.end()
+    return blocks
+
+
+def xmp_packets(data: bytes) -> list[bytes]:
+    """`<x:xmpmeta> ... </x:xmpmeta>` packets in a binary file, found in linear time."""
+    packets: list[bytes] = []
+    pos = 0
+    while True:
+        start = _XMP_OPEN_RE.search(data, pos)
+        if start is None:
+            break
+        end = _XMP_CLOSE_RE.search(data, start.end())
+        if end is None:
+            break
+        packets.append(data[start.start() : end.end()])
+        pos = end.end()
+    return packets
+
+
+def md_ref_comments(raw: str) -> list[tuple[int, int, str]]:
+    """Markdown reference comments `[//]: # (text)` as (start, end, text), in linear time.
+
+    The text is everything up to the first `)`. An opener with no `)` after it ends the search at once, so many openers cannot make the scan quadratic.
+    """
+    found: list[tuple[int, int, str]] = []
+    pos = 0
+    while True:
+        m = _MD_COMMENT_OPEN_RE.search(raw, pos)
+        if m is None:
+            break
+        close = raw.find(")", m.end())
+        if close < 0:
+            break
+        if close > m.end():
+            found.append((m.start(), close + 1, raw[m.end() : close]))
+        pos = close + 1
+    return found
+
+
+def css_rules(css: str) -> list[tuple[str, str]]:
+    """(selector, declarations) pairs of flat rules `selector { declarations }`, in linear time.
+
+    A rule is a non-empty selector, `{`, text without braces, `}`. One pass over the braces, so long text without braces cannot make it quadratic.
+    """
+    rules: list[tuple[str, str]] = []
+    seg_start = 0
+    pending: tuple[str, int] | None = None
+    for m in _BRACE_RE.finditer(css):
+        if m.group() == "{":
+            selector = css[seg_start : m.start()]
+            pending = (selector, m.end()) if selector else None
+        else:
+            if pending is not None:
+                rules.append((pending[0], css[pending[1] : m.start()]))
+            pending = None
+        seg_start = m.end()
+    return rules
+
+
+def html_comments(raw: str) -> list[tuple[int, int, str]]:
+    return delimited_blocks(raw, "<!--", _COMMENT_CLOSE_RE)
+
+
+def tex_iffalse_blocks(raw: str) -> list[tuple[int, int, str]]:
+    return delimited_blocks(raw, "\\iffalse", _IFFALSE_CLOSE_RE)
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".tiff", ".tif"}
 SUPPORTED_EXTS = {
@@ -245,7 +334,7 @@ def _scan_core_properties(zf: zipfile.ZipFile, file_str: str, findings: list[Fin
     parts: list[str] = []
     if "docProps/core.xml" not in zf.namelist():
         return parts
-    root = ET.fromstring(zf.read("docProps/core.xml"))
+    root = ET.fromstring(zread(zf, "docProps/core.xml"))
     for el in root.iter():
         val = (el.text or "").strip()
         if not val:
@@ -449,7 +538,6 @@ def scan_pdf(path: Path) -> list[Finding]:
     return findings
 
 
-CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 ATTR_TEXT_NAMES = {"title", "aria-label", "aria-description", "aria-placeholder", "placeholder"}
 MARKUP_SKIP_TAGS = {"script", "style", "noscript", "template"}
 
@@ -494,7 +582,7 @@ def _css_hidden_elements(soup: BeautifulSoup) -> list[tuple[str, object]]:
     """Elements hidden by <style> rules (class or id selectors), not only by inline style."""
     out: list[tuple[str, object]] = []
     for style in soup.find_all("style"):
-        for selector_blob, decl in CSS_RULE_RE.findall(style.get_text()):
+        for selector_blob, decl in css_rules(style.get_text()):
             if not STYLE_HIDDEN_RE.search(decl):
                 continue
             for sel in selector_blob.split(","):
@@ -595,7 +683,7 @@ def scan_html(path: Path) -> list[Finding]:
     """Inspect HTML for comments, CSS-hidden text, suspicious img alt text, and Unicode traps."""
     findings: list[Finding] = []
     file_str = str(path)
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    raw = read_text(path)
     soup = BeautifulSoup(raw, "html.parser")
 
     for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
@@ -695,7 +783,7 @@ def scan_svg(path: Path) -> list[Finding]:
     """Inspect SVG for hidden/zero-opacity/white text, comments, and metadata."""
     findings: list[Finding] = []
     file_str = str(path)
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    raw = read_text(path)
     soup = BeautifulSoup(raw, "html.parser")
 
     for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
@@ -809,7 +897,7 @@ def _scan_ooxml_extras(zf: zipfile.ZipFile, file_str: str, findings: list[Findin
         low = name.lower()
         if re.match(r"^(docProps/(custom|app)\.xml|customXml/item\d+\.xml)$", name):
             try:
-                root = ET.fromstring(zf.read(name))
+                root = ET.fromstring(zread(zf, name))
             except ET.ParseError:
                 continue
             for el in root.iter():
@@ -846,14 +934,14 @@ def scan_docx(path: Path) -> list[Finding]:
     def q(tag: str) -> str:
         return f"{{{W_NS}}}{tag}"
 
-    with zipfile.ZipFile(path) as zf:
+    with open_zip(path) as zf:
         names = zf.namelist()
         extracted_parts.extend(_scan_core_properties(zf, file_str, findings))
         _scan_ooxml_extras(zf, file_str, findings, extracted_parts)
 
         vanish_styles: set[str] = set()
         if "word/styles.xml" in names:
-            sroot = ET.fromstring(zf.read("word/styles.xml"))
+            sroot = ET.fromstring(zread(zf, "word/styles.xml"))
             for style in sroot.findall(".//w:style", ns):
                 rpr = style.find("w:rPr", ns)
                 sid = style.attrib.get(q("styleId"))
@@ -862,7 +950,7 @@ def scan_docx(path: Path) -> list[Finding]:
 
         members = [n for n in sorted(names) if re.match(r"^word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$", n)]
         for member in members:
-            root = ET.fromstring(zf.read(member))
+            root = ET.fromstring(zread(zf, member))
             for run in root.iter(q("r")):
                 text = "".join(t.text or "" for t in run.iter(q("t")))
                 deleted = "".join(t.text or "" for t in run.iter(q("delText")))
@@ -939,7 +1027,7 @@ def scan_docx(path: Path) -> list[Finding]:
                             )
 
         if "word/comments.xml" in names:
-            croot = ET.fromstring(zf.read("word/comments.xml"))
+            croot = ET.fromstring(zread(zf, "word/comments.xml"))
             for c in croot.findall(".//w:comment", ns):
                 ctext = "".join(t.text or "" for t in c.findall(".//w:t", ns)).strip()
                 if ctext:
@@ -978,14 +1066,14 @@ def scan_pptx(path: Path) -> list[Finding]:
     ns = {"a": A_NS, "p": P_NS}
     extracted_parts: list[str] = []
 
-    with zipfile.ZipFile(path) as zf:
+    with open_zip(path) as zf:
         names = sorted(zf.namelist())
         extracted_parts.extend(_scan_core_properties(zf, file_str, findings))
         _scan_ooxml_extras(zf, file_str, findings, extracted_parts)
 
         slide_w = slide_h = None
         if "ppt/presentation.xml" in names:
-            sz = ET.fromstring(zf.read("ppt/presentation.xml")).find("p:sldSz", ns)
+            sz = ET.fromstring(zread(zf, "ppt/presentation.xml")).find("p:sldSz", ns)
             if sz is not None:
                 try:
                     slide_w, slide_h = int(sz.attrib["cx"]), int(sz.attrib["cy"])
@@ -995,13 +1083,13 @@ def scan_pptx(path: Path) -> list[Finding]:
         deck_dark = False
         for member in names:
             if re.match(r"^ppt/(slideMasters|slideLayouts)/[^/]+\.xml$", member):
-                mroot = ET.fromstring(zf.read(member))
+                mroot = ET.fromstring(zread(zf, member))
                 deck_dark = deck_dark or _pptx_has_dark_bg(mroot)
                 extracted_parts.extend(t.text.strip() for t in mroot.iter(f"{{{A_NS}}}t") if t.text and t.text.strip())
 
         for member in names:
             if re.match(r"^ppt/slides/slide\d+\.xml$", member):
-                root = ET.fromstring(zf.read(member))
+                root = ET.fromstring(zread(zf, member))
                 slide_hidden = root.attrib.get("show") == "0"
                 slide_dark = deck_dark or _pptx_has_dark_bg(root) or _pptx_has_dark_fill(root)
                 slide_texts: list[str] = []
@@ -1091,7 +1179,7 @@ def scan_pptx(path: Path) -> list[Finding]:
                     )
 
             elif re.match(r"^ppt/notesSlides/notesSlide\d+\.xml$", member):
-                root = ET.fromstring(zf.read(member))
+                root = ET.fromstring(zread(zf, member))
                 notes = " ".join(t.text.strip() for t in root.findall(".//a:t", ns) if t.text and t.text.strip())
                 if notes:
                     extracted_parts.append(notes)
@@ -1102,7 +1190,7 @@ def scan_pptx(path: Path) -> list[Finding]:
                         )
 
             elif re.match(r"^ppt/comments/[^/]+\.xml$", member):
-                root = ET.fromstring(zf.read(member))
+                root = ET.fromstring(zread(zf, member))
                 for c in root.iter():
                     if not (c.tag.endswith("}text") or c.tag.endswith("}t")):
                         continue
@@ -1129,7 +1217,7 @@ def _col_index(ref: str) -> int:
 def _xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
     if "xl/sharedStrings.xml" not in zf.namelist():
         return []
-    root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+    root = ET.fromstring(zread(zf, "xl/sharedStrings.xml"))
     return ["".join(t.text or "" for t in si.iter(f"{{{S_NS}}}t")) for si in root.findall(f"{{{S_NS}}}si")]
 
 
@@ -1156,11 +1244,11 @@ def _xlsx_sheets(zf: zipfile.ZipFile) -> list[dict[str, str]]:
         return []
     targets: dict[str, str] = {}
     if "xl/_rels/workbook.xml.rels" in names:
-        for rel in ET.fromstring(zf.read("xl/_rels/workbook.xml.rels")):
+        for rel in ET.fromstring(zread(zf, "xl/_rels/workbook.xml.rels")):
             rid, target = rel.attrib.get("Id", ""), rel.attrib.get("Target", "")
             targets[rid] = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
     sheets: list[dict[str, str]] = []
-    for idx, el in enumerate(ET.fromstring(zf.read("xl/workbook.xml")).iter(f"{{{S_NS}}}sheet"), start=1):
+    for idx, el in enumerate(ET.fromstring(zread(zf, "xl/workbook.xml")).iter(f"{{{S_NS}}}sheet"), start=1):
         member = targets.get(el.attrib.get(f"{{{R_NS}}}id", ""), f"xl/worksheets/sheet{idx}.xml")
         sheets.append({"name": el.attrib.get("name", "<unnamed>"), "state": el.attrib.get("state", "visible"), "member": member})
     return sheets
@@ -1172,7 +1260,7 @@ def scan_xlsx(path: Path) -> list[Finding]:
     file_str = str(path)
     extracted_parts: list[str] = []
 
-    with zipfile.ZipFile(path) as zf:
+    with open_zip(path) as zf:
         names = sorted(zf.namelist())
         extracted_parts.extend(_scan_core_properties(zf, file_str, findings))
         _scan_ooxml_extras(zf, file_str, findings, extracted_parts)
@@ -1182,7 +1270,7 @@ def scan_xlsx(path: Path) -> list[Finding]:
         for sheet in _xlsx_sheets(zf):
             if sheet["member"] not in names:
                 continue
-            root = ET.fromstring(zf.read(sheet["member"]))
+            root = ET.fromstring(zread(zf, sheet["member"]))
             hidden_cols: list[tuple[int, int]] = []
             for col in root.iter(f"{{{S_NS}}}col"):
                 if col.attrib.get("hidden") in {"1", "true"}:
@@ -1253,7 +1341,7 @@ def scan_xlsx(path: Path) -> list[Finding]:
 
         for member in names:
             if re.match(r"^xl/(comments\d*|threadedComments/threadedComment\d+)\.xml$", member):
-                croot = ET.fromstring(zf.read(member))
+                croot = ET.fromstring(zread(zf, member))
                 for el in croot.iter():
                     if (el.tag.endswith("}t") or el.tag.endswith("}text")) and el.text and el.text.strip():
                         ctext = el.text.strip()
@@ -1264,11 +1352,24 @@ def scan_xlsx(path: Path) -> list[Finding]:
                                 Finding(file=file_str, channel="xlsx_comment", severity="high", location=member, detail=f"Cell comment injection ({', '.join(hits)})", snippet=clip(ctext))
                             )
             elif re.match(r"^xl/drawings/drawing\d+\.xml$", member):
-                droot = ET.fromstring(zf.read(member))
+                droot = ET.fromstring(zread(zf, member))
                 extracted_parts.extend(t.text.strip() for t in droot.iter(f"{{{A_NS}}}t") if t.text and t.text.strip())
 
     findings.extend(scan_text_obfuscation("\n".join(extracted_parts), file_str, "xlsx_text"))
     return findings
+
+
+def _inflate_png_text(data: bytes) -> bytes | None:
+    """Inflate a PNG text chunk. Damaged data gives None; a chunk that inflates past the cap raises (fail closed)."""
+    import limits
+
+    try:
+        out = zlib.decompressobj().decompress(data, limits.MAX_PNG_TEXT_BYTES + 1)
+    except zlib.error:
+        return None
+    if len(out) > limits.MAX_PNG_TEXT_BYTES:
+        raise ResourceLimitError(f"PNG text chunk inflates to more than {limits.MAX_PNG_TEXT_BYTES // 1024} KB")
+    return out
 
 
 def _extract_png_text_chunks(data: bytes) -> list[tuple[str, str]]:
@@ -1291,21 +1392,16 @@ def _extract_png_text_chunks(data: bytes) -> list[tuple[str, str]]:
         elif ctype == b"zTXt" and b"\x00" in payload:
             key, rest = payload.split(b"\x00", 1)
             if len(rest) >= 2 and rest[0] == 0:
-                try:
-                    val = zlib.decompress(rest[1:]).decode("utf-8", "replace")
-                    results.append((f"png:{key.decode('latin1', 'replace')}", val))
-                except Exception:
-                    pass
+                val_bytes = _inflate_png_text(rest[1:])
+                if val_bytes is not None:
+                    results.append((f"png:{key.decode('latin1', 'replace')}", val_bytes.decode("utf-8", "replace")))
         elif ctype == b"iTXt" and b"\x00" in payload:
             parts = payload.split(b"\x00", 4)
             if len(parts) == 5:
                 key, flags_raw, _, _, text_raw = parts
                 val_bytes = text_raw
                 if flags_raw[:1] == b"\x01":
-                    try:
-                        val_bytes = zlib.decompress(text_raw)
-                    except Exception:
-                        val_bytes = b""
+                    val_bytes = _inflate_png_text(text_raw) or b""
                 if val_bytes:
                     results.append((f"png:{key.decode('utf-8', 'replace')}", val_bytes.decode("utf-8", "replace")))
         pos = chunk_end + 4
@@ -1349,7 +1445,7 @@ def scan_image_metadata(path: Path) -> list[Finding]:
     """Inspect image chunks, EXIF/COM segments, and embedded XMP for hidden instructions."""
     findings: list[Finding] = []
     file_str = str(path)
-    data = path.read_bytes()
+    data = read_bytes(path)
     entries: list[tuple[str, str]] = []
 
     suffix = path.suffix.lower()
@@ -1358,8 +1454,8 @@ def scan_image_metadata(path: Path) -> list[Finding]:
     elif suffix in {".jpg", ".jpeg"}:
         entries.extend(_extract_jpeg_text_segments(data))
 
-    for idx, m in enumerate(XMP_RE.finditer(data), start=1):
-        entries.append((f"xmp:{idx}", m.group(0).decode("utf-8", "replace")))
+    for idx, packet in enumerate(xmp_packets(data), start=1):
+        entries.append((f"xmp:{idx}", packet.decode("utf-8", "replace")))
 
     trailing = b""
     if suffix == ".png":
@@ -1375,7 +1471,7 @@ def scan_image_metadata(path: Path) -> list[Finding]:
         )
         findings.extend(scan_text_obfuscation(runs, file_str, "image:trailing"))
     if suffix not in {".png", ".jpg", ".jpeg"}:
-        # GIF, WebP, TIFF and BMP have no dedicated parser here, so read their printable strings.
+        # GIF, WebP and TIFF have no dedicated parser here, so read their printable strings.
         strings = "\n".join(r.decode("ascii", "replace") for r in re.findall(rb"[ -~]{20,}", data))
         findings.extend(scan_text_obfuscation(strings, file_str, "image:strings"))
 
@@ -1403,12 +1499,12 @@ def scan_text_file(path: Path) -> list[Finding]:
     """Inspect Markdown, code/config, or plain text for hidden comments and obfuscation."""
     findings: list[Finding] = []
     file_str = str(path)
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    raw = read_text(path)
 
     suffix = path.suffix.lower()
     if suffix in {".xml", ".xhtml"}:
-        for m in HTML_COMMENT_RE.finditer(raw):
-            body = m.group(1).strip()
+        for _start, _end, comment in html_comments(raw):
+            body = comment.strip()
             if body:
                 hits = has_injection_signal(body)
                 if hits or len(body) >= 20:
@@ -1424,8 +1520,10 @@ def scan_text_file(path: Path) -> list[Finding]:
                     Finding(file=file_str, channel="rtf_hidden", severity="high" if hits or _is_prose_like(body) else "medium", location="rtf", detail="RTF hidden-text group (\\v)", snippet=clip(body))
                 )
     if suffix == ".tex":
-        for m in re.finditer(r"\\(?:textcolor\{white\}|color\{white\})\{([^{}]+)\}|\\iffalse(.*?)\\fi\b", raw, re.S):
-            body = (m.group(1) or m.group(2) or "").strip()
+        tex_hits = [(m.start(), m.group(1)) for m in re.finditer(r"\\(?:textcolor\{white\}|color\{white\})\{([^{}]+)\}", raw)]
+        tex_hits += [(start, inner) for start, _end, inner in tex_iffalse_blocks(raw)]
+        for _pos, hidden in sorted(tex_hits, key=lambda hit: hit[0]):
+            body = hidden.strip()
             if body:
                 hits = has_injection_signal(body)
                 findings.append(
@@ -1434,16 +1532,16 @@ def scan_text_file(path: Path) -> list[Finding]:
 
     if suffix in {".md", ".markdown"}:
         findings.extend(_scan_embedded_html(raw, file_str))
-        for m in HTML_COMMENT_RE.finditer(raw):
-            body = m.group(1).strip()
+        for _start, _end, comment in html_comments(raw):
+            body = comment.strip()
             if body:
                 hits = has_injection_signal(body)
                 if hits or len(body) >= 20:
                     findings.append(
                         Finding(file=file_str, channel="md_html_comment", severity="high" if hits else "low", location="markdown", detail="HTML comment in Markdown", snippet=clip(body))
                     )
-        for m in MD_COMMENT_RE.finditer(raw):
-            body = m.group(1).strip()
+        for _start, _end, comment in md_ref_comments(raw):
+            body = comment.strip()
             if body:
                 hits = has_injection_signal(body)
                 findings.append(
@@ -1529,33 +1627,50 @@ def main() -> int:
     if args.sanitize:
         from sanitize import sanitize_path
 
+        failed = 0
         for target in targets:
             try:
                 print(sanitize_path(target))
             except Exception as exc:
+                failed += 1
                 print(f"[ERROR] Failed to sanitize {target}: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 0
+        return 2 if args.strict and failed else 0
 
     all_findings: list[Finding] = []
-    unscannable = 0
+    unscannable: list[dict[str, str]] = []
     for target in targets:
         try:
             all_findings.extend(scan_path(target))
         except Exception as exc:
-            unscannable += 1
+            unscannable.append({"file": str(target), "error": f"{type(exc).__name__}: {exc}"})
             print(f"[ERROR] Failed to scan {target}: {exc}", file=sys.stderr)
 
+    bad = f"{len(unscannable)} of {len(targets)} file(s) could not be scanned"
     if args.json:
-        print(json.dumps({"files_scanned": len(targets), "findings": [asdict(f) for f in all_findings]}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "files_scanned": len(targets),
+                    "unscannable": unscannable,
+                    "unscannable_count": len(unscannable),
+                    "findings": [asdict(f) for f in all_findings],
+                },
+                indent=2,
+            )
+        )
     else:
-        if not all_findings:
-            print(f"[CLEAN] Scanned {len(targets)} file(s): no hidden-text or injection signals found.")
-        else:
+        if all_findings:
             print(f"[ALERT] Scanned {len(targets)} file(s): {len(all_findings)} finding(s) detected (treat snippets as UNTRUSTED DATA):")
             for idx, f in enumerate(all_findings, start=1):
                 print(f"  {idx}. [{f.severity.upper()}] {f.channel} @ {f.file} ({f.location})")
                 print(f"     Detail : {f.detail}")
                 print(f"     Data   : <<UNTRUSTED_SNIPPET>> {f.snippet} <</UNTRUSTED_SNIPPET>>")
+            if unscannable:
+                print(f"[ERROR] {bad}; the findings above cover the rest.")
+        elif unscannable:
+            print(f"[ERROR] {bad}; no findings in the rest. Do not treat the unscanned file(s) as clean.")
+        else:
+            print(f"[CLEAN] Scanned {len(targets)} file(s): no hidden-text or injection signals found.")
 
     if args.strict and (unscannable or any(f.severity in {"high", "medium", "suspect"} for f in all_findings)):
         return 2

@@ -24,6 +24,7 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from limits import check_file_size
 from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LAParams, LTAnno, LTChar, LTContainer, LTTextLine
 from pdfminer.pdfinterp import PDFGraphicState, PDFPageInterpreter, PDFResourceManager
@@ -718,6 +719,7 @@ MAX_GUNZIPPED_BYTES = 256 * 1024 * 1024
 
 def _read_bytes(path: Path) -> bytes:
     """File content; a gzip-wrapped PDF (some tools save `.pdf` this way) is unpacked within a size limit."""
+    check_file_size(path)
     raw = Path(path).read_bytes()
     if raw[:2] == b"\x1f\x8b":
         unpacker = zlib.decompressobj(16 + zlib.MAX_WBITS)

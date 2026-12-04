@@ -2,7 +2,7 @@
 
 A collection of open-source agent skills for coding agents such as Claude Code, Codex, Cursor and Antigravity. Each skill is a self-contained folder with a `SKILL.md` that tells the agent when and how to use it.
 
-**Status:** private, work in progress.
+**Status:** early. One skill so far (`prompt-guard`); more will follow.
 
 ## Layout
 
@@ -32,8 +32,6 @@ npx skills add lizhuofei-felix/skills --list
 # Install one skill for one agent, user-wide
 npx skills add lizhuofei-felix/skills --skill <skill-name> -a claude-code -g
 ```
-
-The repo is private, so the CLI uses the Git, GitHub CLI or SSH authentication you already have configured.
 
 Or copy a skill's folder into the skills directory of your tool. For Claude Code:
 
@@ -65,6 +63,10 @@ The `prompt-guard` hook skips text files under the directories listed in the `PR
 ## Safety
 
 A skill is a set of instructions plus, often, scripts that your agent will run. Read a skill's `SKILL.md` and its `scripts/` before installing it. Each skill in this repo documents the commands it runs, whether it uses the network, and which files it reads.
+
+## Security
+
+To report a way around a scanner or a parser crash, see [SECURITY.md](SECURITY.md).
 
 ## License
 

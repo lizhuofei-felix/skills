@@ -17,11 +17,15 @@ The folder is also an agent skill: `SKILL.md` carries the skill front matter.
 
 ## Install
 
+Clone the repository that holds this skill and work inside the skill folder:
+
 ```bash
-git clone <this repository> prompt-guard   # or copy the folder anywhere
-cd prompt-guard
+git clone https://github.com/lizhuofei-felix/skills.git
+cd skills/skills/prompt-guard
 uv sync --frozen
 ```
+
+Or install it as a skill with `npx skills add lizhuofei-felix/skills --skill prompt-guard` (see the repository README), or copy the `skills/prompt-guard` folder anywhere and run `uv sync --frozen` inside it.
 
 `uv sync` creates `.venv/` inside the folder from `uv.lock`. Python packages are downloaded from PyPI
 the first time only (also when a later `uv run` has to recreate the environment). Nothing is
@@ -40,8 +44,9 @@ Severity:
 
 | Level | Meaning |
 | --- | --- |
-| HIGH | Text a reader cannot see (comments, white, tiny, transparent, off-page or hidden-layer text, metadata, alt text, invisible characters, encoded payloads), or instruction-like text that was concealed. **A file that cannot be scanned also counts as HIGH.** |
-| MEDIUM | A weaker concealment signal, for example a short hidden token or an embedded file. |
+| HIGH | Concealed text that carries an injection phrase or reads like prose: white, tiny, transparent, off-page or hidden-layer text, hidden elements, and comments, metadata, alt text, invisible characters or encoded payloads that contain an injection phrase. **A file that cannot be scanned also counts as HIGH.** |
+| MEDIUM | A weaker concealment signal: a short hidden token, an embedded file, a hidden sheet or layer, or metadata (over 250 characters), image alt text (over 160) or HTML meta content (over 300) that is unusually long but has no injection phrase. |
+| LOW | A comment of 20 or more characters (HTML, XML, SVG, Markdown, Word, PowerPoint) with no injection phrase. Reported, but it does not trigger `--strict` or the hook. |
 | SUSPECT | An injection-like sentence in text the reader can see. |
 
 ### Unscannable files count as HIGH
@@ -49,7 +54,7 @@ Severity:
 The scanner never reports a file it could not read as clean. A damaged or truncated PDF, a file
 that needs a password, a corrupt archive or any other parse error raises an exception. On the
 command line that prints `[ERROR] Failed to scan ...` (the exit code stays 0 unless you pass
-`--strict`, which exits with `2`); in the hook the file becomes a HIGH
+`--strict`, which exits with `2`); with `--json` the file is listed under `unscannable`; in the hook the file becomes a HIGH
 finding in the channel `scan_error`, and the hook asks or denies like for any other HIGH finding.
 
 ## The hook
@@ -115,7 +120,8 @@ something this repository can confirm.
 
 Files it looks at: `.pdf .docx .pptx .xlsx .html .htm .xhtml .svg .png .jpg .jpeg .webp .gif .tiff .tif`
 always, and `.md .markdown .txt .csv .xml .rtf .tex .eml` when the file exists and is not under a
-trusted directory. Files inside the skill folder itself are skipped, and so are the scanner's own
+trusted directory. `.json`, `.yaml` and `.yml` files are **not** scanned by the hook (the command-line
+scanner does scan them). Files inside the skill folder itself are skipped, and so are the scanner's own
 commands (when nothing is chained onto them).
 
 | Result of the scan | What the hook does |
@@ -132,7 +138,8 @@ When it asks and when it denies:
 - Antigravity gets `deny` when a parent process was started with `--dangerously-skip-permissions` (found by running `ps`), otherwise `ask`.
 
 On the prompt event, files named in the user's message (for example `@path`) are scanned and a
-warning is added for the model. The user's message is never blocked.
+warning is added for the model when a file has a HIGH or SUSPECT finding (a MEDIUM finding alone adds no
+warning on this event). The user's message is never blocked.
 
 The hook **fails open on its own errors**: if its input is not valid JSON or the hook itself
 crashes, it prints an allow answer and logs `allow-after-error`. Only a file that was found and
@@ -174,6 +181,26 @@ code, and a test runs the scanner over every fixture with all socket functions r
 functions that fail. The hook starts one other program, `ps`, and only for Antigravity. `uv` itself
 downloads packages from PyPI when the environment is first created.
 
+## Resource limits
+
+A limit is never a way to get a file reported as clean: a file that goes over one is **unscannable**
+(`[ERROR]` on the command line, a HIGH `scan_error` in the hook). The limits are constants in
+`scripts/limits.py`.
+
+| Limit | Value |
+| --- | --- |
+| Any file read into memory (all formats) | 100 MB |
+| One member of a `.docx`, `.pptx` or `.xlsx` archive (declared uncompressed size, checked before reading) | 50 MB |
+| All members of one archive added up | 200 MB |
+| Members in one archive | 10,000 |
+| One PNG `zTXt` or `iTXt` chunk after decompression | 1 MB; a larger chunk makes the file unscannable (it is not truncated, because the part that was cut off could hold the payload) |
+| A gzip-wrapped PDF after unpacking | 256 MB |
+
+The patterns that look for `<!-- ... -->`, `\iffalse ... \fi`, hidden HTML in Markdown, `[//]: # (...)`,
+CSS rules and XMP packets run in linear time, so a file full of unclosed openers cannot stall the scan.
+One case is still slow: a page with thousands of nested hidden elements makes the HTML and Markdown
+checks take minutes, because each hidden element's text is collected separately.
+
 ## PDF reading
 
 PDF support uses two permissively licensed libraries instead of PyMuPDF (AGPL):
@@ -205,7 +232,8 @@ Runtime (all permissive; no GPL, AGPL or LGPL package):
 
 Development only (the `dev` dependency group, never imported by the scanner): pytest (MIT) with
 pluggy (MIT), iniconfig (MIT), packaging (Apache-2.0 OR BSD-2-Clause) and pygments (BSD-2-Clause);
-reportlab (BSD) with pillow (MIT-CMU) and charset-normalizer (MIT).
+reportlab (BSD) with pillow (MIT-CMU) and charset-normalizer (MIT); colorama (BSD-3-Clause, pulled in by
+pytest on Windows only).
 
 The optional third-party `snyk-agent-scan` (Apache-2.0) is not a dependency; see SKILL.md.
 
