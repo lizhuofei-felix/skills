@@ -22,6 +22,16 @@ This repo holds open-source agent skills. `AGENTS.md` is the source of truth; `C
 - No secrets, tokens, personal paths (such as `/Users/<name>/...`) or personal data in any file. Use `${CLAUDE_SKILL_DIR}`, relative paths or `~`.
 - Do not copy third-party skill text or code without its license permitting it; keep the license and credit the source.
 
+## Naming
+
+- Use two or three words in lowercase kebab-case for skill names, with ASCII letters, digits, and hyphens only. Use `[thing]-[function]` (e.g. `prompt-guard`) or `[service]-[function]` (e.g. `cloudflare-dns`). Omit vendor or tool prefixes such as `claude-` and `agent-`, and omit version numbers.
+- Use the same skill name for the folder, the `name` in `SKILL.md` front matter, the `README.md` H1, the `pyproject.toml` project `name` if present, and the marketplace plugin `name`.
+- Write the `SKILL.md` H1 as a human-readable title in sentence case. Preserve the official casing of product names.
+- Never rename a published skill. Add a new skill and deprecate the old one in its `README.md`.
+- Use `snake_case.py` for Python files, lowercase hyphen-separated names for shell scripts, and `test_<topic>.py` for tests.
+- Use the fixed file names `README.md`, `SKILL.md`, `LICENSE`, `SECURITY.md`, and `AGENTS.md`.
+- Use imperative kebab-case phrases for branches (e.g. `add-infra-skills`) and `v<major>.<minor>.<patch>` for release tags.
+
 ## Python
 
 - `uv` only. No conda, no system Python, no `pip install`, no `requirements.txt`.
