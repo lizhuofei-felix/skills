@@ -1,5 +1,7 @@
 # skills
 
+[![CI](https://github.com/lizhuofei-felix/skills/actions/workflows/ci.yml/badge.svg)](https://github.com/lizhuofei-felix/skills/actions/workflows/ci.yml)
+
 A collection of open-source agent skills for coding agents such as Claude Code, Codex, Cursor and Antigravity. Each skill is a self-contained folder with a `SKILL.md` that tells the agent when and how to use it.
 
 **Status:** early. Four skills so far (`prompt-guard`, `tencent-dnspod`, `cloudflare-dns`, `secret-scan`); more will follow.
