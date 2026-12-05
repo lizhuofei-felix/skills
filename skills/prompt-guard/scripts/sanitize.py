@@ -36,7 +36,12 @@ from scan import (
     W_NS,
     WHITE_HEX,
     _col_index,
+    _css_bg_elements,
     _css_hidden_elements,
+    _decl_is_hidden,
+    _docx_run_has_dark_bg,
+    _element_has_coloured_bg,
+    _load_docx_style_shading,
     _span_hidden_by_style,
     _ooxml_on,
     _pptx_has_dark_bg,
@@ -72,11 +77,12 @@ def _html_visible(raw: str) -> str:
     soup = BeautifulSoup(raw, "html.parser")
     for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
         comment.extract()
+    css_bg_ids = _css_bg_elements(soup)
     hidden = [el for _, el in _css_hidden_elements(soup)]
     for el in soup.find_all(True):
         if el.name in MARKUP_SKIP_TAGS | {"head", "meta", "link"}:
             hidden.append(el)
-        elif el.has_attr("hidden") or STYLE_HIDDEN_RE.search(el.get("style") or ""):
+        elif el.has_attr("hidden") or _decl_is_hidden(el.get("style") or "", ancestor_bg=_element_has_coloured_bg(el, css_bg_ids)):
             hidden.append(el)
         elif el.name == "input" and str(el.get("type", "")).lower() == "hidden":
             hidden.append(el)
@@ -180,15 +186,10 @@ def _docx_visible(path: Path) -> str:
 
     with open_zip(path) as zf:
         names = zf.namelist()
-        vanish_styles: set[str] = set()
-        if "word/styles.xml" in names:
-            for style in ET.fromstring(zread(zf, "word/styles.xml")).findall(".//w:style", ns):
-                rpr = style.find("w:rPr", ns)
-                sid = style.attrib.get(q("styleId"))
-                if sid and rpr is not None and any(_ooxml_on(rpr.find(f"w:{t}", ns)) for t in hidden_tags):
-                    vanish_styles.add(sid)
+        vanish_styles, rstyle_dark, pstyle_dark, tblstyle_dark = _load_docx_style_shading(zf)
         for member in sorted(n for n in names if re.match(r"^word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$", n)):
             root = ET.fromstring(zread(zf, member))
+            parent = {child: par for par in root.iter() for child in par}
             for para in root.iter(q("p")):
                 pieces: list[str] = []
                 for run in para.iter(q("r")):
@@ -201,7 +202,8 @@ def _docx_visible(path: Path) -> str:
                             continue
                         color = rpr.find("w:color", ns)
                         if color is not None and (color.attrib.get(q("val")) or "").upper() in WHITE_HEX:
-                            continue
+                            if not _docx_run_has_dark_bg(run, parent, rstyle_dark, pstyle_dark, tblstyle_dark):
+                                continue
                         sz = rpr.find("w:sz", ns)
                         try:
                             if sz is not None and float(sz.attrib.get(q("val"), "20")) <= 5.0:
