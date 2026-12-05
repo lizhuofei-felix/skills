@@ -2,7 +2,7 @@
 
 A collection of open-source agent skills for coding agents such as Claude Code, Codex, Cursor and Antigravity. Each skill is a self-contained folder with a `SKILL.md` that tells the agent when and how to use it.
 
-**Status:** early. One skill so far (`prompt-guard`); more will follow.
+**Status:** early. Four skills so far (`prompt-guard`, `tencent-dnspod`, `cloudflare-dns`, `secret-scan`); more will follow.
 
 ## Layout
 
@@ -57,6 +57,11 @@ As a Claude Code plugin marketplace:
 | Skill | Description | Status |
 | --- | --- | --- |
 | [`prompt-guard`](skills/prompt-guard) | Pre-ingestion prompt-injection scans for untrusted PDF, HTML, DOCX, PPTX, XLSX, SVG, Markdown and image files, with an optional pre-tool-use hook | Available |
+| [`tencent-dnspod`](skills/tencent-dnspod) | Manage DNS records on Tencent Cloud DNSPod with tccli. List before writing, and ask before a create, change, or delete | Available |
+| [`cloudflare-dns`](skills/cloudflare-dns) | Manage DNS records on Cloudflare with flarectl. List before writing, and ask before a create, change, or delete | Available |
+| [`secret-scan`](skills/secret-scan) | Scan a git repository with gitleaks (history, uncommitted changes, and new files) and an optional local values file | Available |
+
+DNS changes go to the provider only after you agree to the exact record. `secret-scan` stays on this machine unless you pass a values file you created yourself.
 
 The `prompt-guard` hook skips text files under the directories listed in the `PROMPT_GUARD_TRUSTED_DIRS` environment variable (paths separated by `os.pathsep`, empty by default). See [its README](skills/prompt-guard/README.md).
 

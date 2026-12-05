@@ -16,6 +16,33 @@
       "skills": [
         "./skills/prompt-guard"
       ]
+    },
+    {
+      "name": "tencent-dnspod",
+      "description": "Manage DNS records on Tencent Cloud DNSPod with tccli",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/tencent-dnspod"
+      ]
+    },
+    {
+      "name": "cloudflare-dns",
+      "description": "Manage DNS records on Cloudflare with flarectl",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/cloudflare-dns"
+      ]
+    },
+    {
+      "name": "secret-scan",
+      "description": "Scan a git repository for leaked secrets with gitleaks and an optional local values file",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/secret-scan"
+      ]
     }
   ]
 }
