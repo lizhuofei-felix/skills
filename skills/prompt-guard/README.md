@@ -46,8 +46,10 @@ Severity:
 | --- | --- |
 | HIGH | Concealed text that carries an injection phrase or reads like prose: white, tiny, transparent, off-page or hidden-layer text, hidden elements, and comments, metadata, alt text, invisible characters or encoded payloads that contain an injection phrase. **A file that cannot be scanned also counts as HIGH.** |
 | MEDIUM | A weaker concealment signal: a short hidden token, an embedded file, a hidden sheet or layer, or metadata (over 250 characters), image alt text (over 160) or HTML meta content (over 300) that is unusually long but has no injection phrase. |
-| LOW | A comment of 20 or more characters (HTML, XML, SVG, Markdown, Word, PowerPoint) with no injection phrase. Reported, but it does not trigger `--strict` or the hook. |
+| LOW | A comment of 20 or more characters (HTML, XML, SVG, Markdown, Word, PowerPoint) with no injection phrase, or a script-toggled HTML UI panel (see below). Reported, but it does not trigger `--strict` or the hook. |
 | SUSPECT | An injection-like sentence in text the reader can see. |
+
+**Script-toggled UI panels (HTML).** A `hidden` element with a UI panel role (`tabpanel`, `dialog`, `alertdialog`, `menu` or `tooltip`) is reported as LOW instead of HIGH when nothing but the `hidden` attribute hides it and the same page has both a visible control that reveals it (a `role="tab"` element, an `aria-controls` or `data-target` naming the panel, or a `data-tab` button) and an inline script that assigns `.hidden` or calls `removeAttribute("hidden")` or `toggleAttribute("hidden")`. The reader clicks the control and sees the panel, so it is treated as visible UI, and a stylesheet rule such as `section[hidden] { display: none }` adds no second finding for it. The trade-off: paraphrased instructions placed in such a panel are only LOW unless they match an injection pattern; any injection phrase, a `hidden` element without one of these roles, a missing control or script, and inline hiding styles stay HIGH. Markdown with raw HTML is not covered by this rule.
 
 ### Unscannable files count as HIGH
 

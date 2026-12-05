@@ -578,6 +578,79 @@ def _scan_html_attrs(soup: BeautifulSoup, file_str: str) -> list[Finding]:
     return findings
 
 
+UI_PANEL_ROLES = {"tabpanel", "dialog", "alertdialog", "menu", "tooltip"}
+# Attributes on a button or link that name the panel it reveals.
+TAB_CONTROL_ATTRS = ("data-tab", "data-panel", "data-tab-target")
+TARGET_CONTROL_ATTRS = ("data-target", "data-bs-target")
+CONTROL_TAGS = {"button", "a", "input", "summary"}
+TOGGLE_SCRIPT_RE = re.compile(r"\.hidden\s*=(?!=)|(?:removeAttribute|toggleAttribute)\(\s*[\"']hidden[\"']")
+
+
+def _first_role(el: object) -> str:
+    role = _attr_str(el.get("role")).strip().lower()  # type: ignore[attr-defined]
+    return role.split()[0] if role else ""
+
+
+def _hidden_by_markup(el: object) -> bool:
+    """True when the element, or an ancestor, is hidden by the hidden attribute or an inline style."""
+    node = el
+    while node is not None and getattr(node, "name", None):
+        if node.has_attr("hidden") or STYLE_HIDDEN_RE.search(_attr_str(node.get("style"))):  # type: ignore[attr-defined]
+            return True
+        node = node.parent  # type: ignore[attr-defined]
+    return False
+
+
+def _usable_control(el: object) -> bool:
+    """A control a reader can see and click: not hidden, and it has a label."""
+    if _hidden_by_markup(el):
+        return False
+    return bool(el.get_text(strip=True) or _attr_str(el.get("aria-label")).strip())  # type: ignore[attr-defined]
+
+
+def _toggleable_panels(soup: BeautifulSoup) -> set[int]:
+    """Ids of elements that are script-toggled UI panels (tab panels, dialogs, menus, tooltips).
+
+    A panel qualifies when only the `hidden` attribute hides it (no inline hiding style), its role is
+    one of UI_PANEL_ROLES, and the same document has both a visible control that can reveal it and an
+    inline script that assigns `.hidden` or calls removeAttribute/toggleAttribute("hidden"). A reader
+    clicks the control and sees the panel, so it is not concealed from them.
+    """
+    candidates = [
+        el
+        for el in soup.find_all(True)
+        if el.name not in MARKUP_SKIP_TAGS
+        and el.has_attr("hidden")
+        and not STYLE_HIDDEN_RE.search(_attr_str(el.get("style")))
+        and _first_role(el) in UI_PANEL_ROLES
+    ]
+    if not candidates:
+        return set()
+    if not any(TOGGLE_SCRIPT_RE.search(script.decode_contents()) for script in soup.find_all("script") if not script.has_attr("src")):
+        return set()
+
+    tab_control = False
+    named: set[str] = set()
+    for el in soup.find_all(True):
+        if el.name in MARKUP_SKIP_TAGS or not _usable_control(el):
+            continue
+        role = _first_role(el)
+        is_widget = el.name in CONTROL_TAGS or role in {"tab", "button", "menuitem"}
+        if role == "tab" or (is_widget and any(el.has_attr(a) for a in TAB_CONTROL_ATTRS)):
+            tab_control = True
+        named.update(_attr_str(el.get("aria-controls")).split())
+        if is_widget:
+            for attr in TARGET_CONTROL_ATTRS:
+                named.update(_attr_str(el.get(attr)).strip().lstrip("#").split())
+
+    panels: set[int] = set()
+    for el in candidates:
+        panel_id = _attr_str(el.get("id")).strip()
+        if (_first_role(el) == "tabpanel" and tab_control) or (panel_id and panel_id in named):
+            panels.add(id(el))
+    return panels
+
+
 def _css_hidden_elements(soup: BeautifulSoup) -> list[tuple[str, object]]:
     """Elements hidden by <style> rules (class or id selectors), not only by inline style."""
     out: list[tuple[str, object]] = []
@@ -597,11 +670,15 @@ def _css_hidden_elements(soup: BeautifulSoup) -> list[tuple[str, object]]:
     return out
 
 
-def _scan_css_rule_hidden(soup: BeautifulSoup, file_str: str) -> list[Finding]:
+def _scan_css_rule_hidden(soup: BeautifulSoup, file_str: str, panels: set[int] | None = None) -> list[Finding]:
     findings: list[Finding] = []
     seen: set[int] = set()
     for sel, el in _css_hidden_elements(soup):
         if id(el) in seen or el.name in MARKUP_SKIP_TAGS:
+            continue
+        # `section[hidden] { display: none }` repeats the hidden attribute, which is already reported
+        # (or cleared) as a script-toggled panel. A rule that matches by class or id is extra hiding.
+        if panels and id(el) in panels and "[hidden" in sel:
             continue
         seen.add(id(el))
         text = el.get_text(" ", strip=True)
@@ -703,6 +780,7 @@ def scan_html(path: Path) -> list[Finding]:
                 )
             )
 
+    panels = _toggleable_panels(soup)
     for el in soup.find_all(True):
         if el.name in {"script", "style", "noscript"}:
             continue
@@ -713,13 +791,18 @@ def scan_html(path: Path) -> list[Finding]:
             if text:
                 hits = has_injection_signal(text)
                 sev = "high" if hits or _is_prose_like(text) else "medium"
+                detail = f"Hidden element text ({', '.join(hits)})" if hits else "CSS/attribute hidden element with text"
+                if id(el) in panels and not hits:
+                    # Script-toggled UI panel: the reader clicks the control and sees it. Injection phrases stay HIGH.
+                    sev = "low"
+                    detail = f"Script-toggled UI panel (hidden role={_first_role(el)} with a revealing control and a toggling script)"
                 findings.append(
                     Finding(
                         file=file_str,
                         channel="html_css_hidden",
                         severity=sev,
                         location=f"tag <{el.name}>",
-                        detail=f"Hidden element text ({', '.join(hits)})" if hits else "CSS/attribute hidden element with text",
+                        detail=detail,
                         snippet=clip(text),
                     )
                 )
@@ -761,7 +844,7 @@ def scan_html(path: Path) -> list[Finding]:
             )
 
     findings.extend(_scan_html_attrs(soup, file_str))
-    findings.extend(_scan_css_rule_hidden(soup, file_str))
+    findings.extend(_scan_css_rule_hidden(soup, file_str, panels))
     findings.extend(_scan_nonrendered(soup, file_str))
 
     visible_text = soup.get_text("\n")
