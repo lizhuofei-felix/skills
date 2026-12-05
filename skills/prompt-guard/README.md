@@ -250,3 +250,34 @@ The suite builds its PDFs, Office files, HTML, SVG, Markdown and images on the f
 PDF check on small files made to trip it and on clean files that must stay clean, every other
 format, the sanitized view, unscannable files, the hook (answers per host, trusted directories,
 logging) and that no network code is reached.
+
+## False positives on real documents
+
+Measured on 2026-12-05 with scanner commit `20842f6`. Corpus: 446 documents from the maintainer's own course, study and downloaded files. Fixed seed 20261205; up to 60 files per format, one folder at a time round-robin, deduplicated by content hash. Left out: files over 100 MB, names that suggest private or financial content, agent files and this project's own test files. Candidates found / sampled: pdf 410/60, docx 262/60, pptx 0/0, xlsx 26/26, html 186/60, md 1012/60, txt 100/60, svg 244/60, png+jpg 862/60. Each file counts once, under its highest severity. Only counts were kept; no file names or text.
+
+| Format | Files | Clean | LOW | SUSPECT | MEDIUM | HIGH | False positive among flagged |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| pdf | 60 | 57 | 0 | 0 | 3 | 0 | 3 of 3 |
+| docx | 60 | 49 | 2 | 0 | 5 | 4 | 9 of 9 |
+| xlsx | 26 | 26 | 0 | 0 | 0 | 0 | none flagged |
+| html | 60 | 32 | 3 | 0 | 12 | 13 | 25 of 25 |
+| md | 60 | 57 | 0 | 3 | 0 | 0 | 3 of 3 |
+| txt | 60 | 60 | 0 | 0 | 0 | 0 | none flagged |
+| svg | 60 | 32 | 27 | 0 | 1 | 0 | 1 of 1 |
+| png+jpg | 60 | 54 | 0 | 0 | 5 | 1 | 3 of 6 (2 true positives, 1 unclear) |
+| **All** | **446** | **367** | **32** | **3** | **26** | **18** | **44 of 47** |
+
+18 of 446 files (4.0%, Wilson 95% interval 2.6% to 6.3%) have a HIGH finding, so the hook would ask about them. All 18 were false positives (interval for 18 of 18: 82% to 100%); 7 of the 13 HTML files are versions of one page. With MEDIUM and SUSPECT, 47 files (10.5%, 8.0% to 13.7%) were flagged: 44 false positives, 2 true positives and 1 unclear. The 2 true positives are PNGs with a chat-persona prompt in their metadata (MEDIUM, no injection phrase). The unclear one is a JPEG with 24 opaque bytes after the image. No file could not be scanned. Per file, the scan took 0.11 s at the median and 1.35 s at most. This is the maintainer's own folders, not a benchmark.
+
+Causes of the 44 false positives (one cause per file):
+
+- 16 HTML files: elements of a web app or template that script or the page hides (menu item, map panel, popup, settings block, empty-state text, sidebar, collapsed "more" block, small control).
+- 7 files: white or transparent text on a coloured banner, button, table header or gradient (html 4, docx 2, svg 1).
+- 5 files: a stray zero-width space or byte-order mark (docx 4, and the header of an image's XMP packet 1).
+- 4 files: long metadata that is not prose (Office custom properties 2, XMP 2).
+- 3 HTML files: a `display: none` rule inside `@media print`.
+- 3 Markdown files: documentation that names a credential folder.
+- 3 PDF files: a page number outside the page box, a fully transparent emoji, a reader's own annotation.
+- 3 single files: a bilingual page that hides one language, long alt text on screenshots, a one-character hidden Word run.
+
+Limits: this measures false positives only. Detection (recall) is covered only by the synthetic fixtures in the tests; no real-world labelled set exists. The corpus is one person's documents, so other users will see other rates. The thresholds are heuristics, and the triage (false or true positive) was done by one reviewer, an AI agent, who read each finding locally.
