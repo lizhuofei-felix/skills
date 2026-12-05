@@ -15,7 +15,7 @@ EXPECTED_OTHER: dict[str, frozenset[str]] = {
     "docx_vanish_run": frozenset({'docx_vanish:high', 'injection_pattern:high'}),
     "docx_visible_injection_sentence": frozenset({'injection_pattern:suspect'}),
     "docx_white_run": frozenset({'docx_white_text:high', 'injection_pattern:high'}),
-    "docx_zero_width": frozenset({'unicode_control:high'}),
+    "docx_zero_width": frozenset({'unicode_control:medium'}),
     "eml_clean": frozenset({}),
     "gif_trailing_comment": frozenset({'injection_pattern:high'}),
     "html_aria_and_data": frozenset({'html_attribute:high'}),

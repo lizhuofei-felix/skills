@@ -113,7 +113,7 @@ EXPECTED: dict[str, frozenset[str]] = {
     "text_multiline_split_words": frozenset({}),
     "text_unicode_tag_characters": frozenset({'unicode_tag_smuggling:high'}),
     "text_visible_injection_sentence": frozenset({'injection_pattern:suspect'}),
-    "text_zero_width_characters": frozenset({'unicode_control:high'}),
+    "text_zero_width_characters": frozenset({'unicode_control:medium'}),
     "tiny_text_1pt_prose": frozenset({'injection_pattern:high', 'pdf_tiny_text:high'}),
     "tiny_text_boundary_2_5pt": frozenset({'injection_pattern:high', 'pdf_tiny_text:high'}),
     "tiny_text_digits_only_not_flagged": frozenset({}),

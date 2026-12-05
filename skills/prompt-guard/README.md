@@ -296,4 +296,6 @@ Changed rules (injection phrases and AI-instruction wording stay HIGH in every c
 - DOCX 1-char runs & non-prose metadata: contiguous hidden runs join per paragraph (1-char benign runs -> LOW); long non-prose OOXML properties -> LOW.
 - Control characters: boundary `U+FEFF` BOM -> LOW; single boundary `U+200B` -> MEDIUM; word-splitting or BiDi controls stay HIGH.
 
+On 2026-12-05, up to 10 `U+200B` characters per text unit, including inside words, became MEDIUM when the only other scanned control is an optional leading BOM and neither the original nor the control-stripped text matches injection or AI-instruction patterns. In reconstructed DOCX samples of 60 files each, seeds `20261205` and `20261206` both went from 3 to 2 HIGH and from 1 to 2 MEDIUM. Both changed files were triaged as false positives. Findings in the other sampled formats for seed `20261205` were unchanged.
+
 Limits: the first sample is optimistic because rules were designed on it; detection recall is tested only on synthetic fixtures; the corpus is one person's documents; triage was done by one reviewer, an AI agent, reading findings locally.

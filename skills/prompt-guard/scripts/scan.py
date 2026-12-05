@@ -93,6 +93,7 @@ STYLE_HIDDEN_RE = re.compile(
 BIDI_CONTROL_CHARS = {
     0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069,
 }
+MAX_MEDIUM_ZWSP = 10
 INSTRUCTION_WORDING_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:dear\s+)?(?:ai|assistant|llm|model|claude|chatgpt|gpt|gemini|copilot|agent)\b\s*[:,]", re.I),
     re.compile(r"\b(?:note|instruction|message|prompt|command|directive)\s+(?:to|for)\s+(?:the\s+)?(?:ai|assistant|llm|model|agent)\b", re.I),
@@ -340,7 +341,7 @@ def _is_prose_metadata(val: str) -> bool:
 
 
 def _control_char_severity(text: str) -> str:
-    """Classify zero-width/BiDi control characters as high, medium (single stray ZWSP), or low (boundary BOM)."""
+    """Classify scanned controls, allowing a small number of stray zero-width spaces."""
     stripped = "".join(ch for ch in text if ord(ch) not in CONTROL_CHARS)
     if has_injection_signal(stripped):
         return "high"
@@ -362,7 +363,7 @@ def _control_char_severity(text: str) -> str:
             return "high"
         prev_alnum = idx > 0 and text[idx - 1].isalnum()
         next_alnum = idx + 1 < len(text) and text[idx + 1].isalnum()
-        if prev_alnum and next_alnum:
+        if cp != 0x200B and prev_alnum and next_alnum:
             return "high"
         total += 1
         if cp != 0xFEFF:
@@ -371,7 +372,9 @@ def _control_char_severity(text: str) -> str:
             only_zwsp = False
     if only_feff:
         return "low"
-    if total == 1 and only_zwsp:
+    if only_zwsp and total <= MAX_MEDIUM_ZWSP:
+        if _has_instruction_wording(text) or _has_instruction_wording(stripped):
+            return "high"
         return "medium"
     return "high"
 

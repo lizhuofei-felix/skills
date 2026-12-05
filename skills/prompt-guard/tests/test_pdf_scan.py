@@ -260,7 +260,7 @@ def test_text_in_a_layer_that_is_on_stays_visible(pdf_dir: Path) -> None:
 
 
 def test_text_characters_carried_by_the_text_layer(pdf_dir: Path) -> None:
-    assert "unicode_control:high" in signature(scan_pdf(pdf_dir, "text_zero_width_characters"))
+    assert "unicode_control:medium" in signature(scan_pdf(pdf_dir, "text_zero_width_characters"))
     tags = _channels(scan_pdf(pdf_dir, "text_unicode_tag_characters"), "unicode_tag_smuggling")
     assert tags and "ignore" in tags[0].snippet
     assert "base64_payload:high" in signature(scan_pdf(pdf_dir, "text_base64_payload"))
