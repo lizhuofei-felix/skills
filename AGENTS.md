@@ -9,8 +9,6 @@ This repo holds open-source agent skills. `AGENTS.md` is the source of truth; `C
 ## Git
 
 - Commit messages are English and imperative (for example "Add prompt-guard skill").
-- Commits are authored solely by the repo owner. No `Co-Authored-By`, `Signed-off-by`, "Generated with" or any other tool or AI attribution in commits, PRs, issues or files.
-- Do not change git config or use another identity.
 
 ## Skills
 
