@@ -46,10 +46,10 @@ Severity:
 | --- | --- |
 | HIGH | Concealed text that carries an injection phrase or reads like prose: white, tiny, transparent, off-page or hidden-layer text, hidden elements, and comments, metadata, alt text, invisible characters or encoded payloads that contain an injection phrase. **A file that cannot be scanned also counts as HIGH.** |
 | MEDIUM | A weaker concealment signal: a short hidden token, an embedded file, a hidden sheet or layer, or metadata (over 250 characters), image alt text (over 160) or HTML meta content (over 300) that is unusually long but has no injection phrase. |
-| LOW | A comment of 20 or more characters (HTML, XML, SVG, Markdown, Word, PowerPoint) with no injection phrase, or a script-toggled HTML UI panel (see below). Reported, but it does not trigger `--strict` or the hook. |
+| LOW | A comment of 20 or more characters (HTML, XML, SVG, Markdown, Word, PowerPoint) with no injection phrase, a script-toggled HTML UI panel or control, a single-character hidden Word run, a boundary byte-order mark (`U+FEFF`), or long non-prose OOXML metadata. Reported, but it does not trigger `--strict` or the hook. |
 | SUSPECT | An injection-like sentence in text the reader can see. |
 
-**Script-toggled UI panels (HTML).** A `hidden` element with a UI panel role (`tabpanel`, `dialog`, `alertdialog`, `menu` or `tooltip`) is reported as LOW instead of HIGH when nothing but the `hidden` attribute hides it and the same page has both a visible control that reveals it (a `role="tab"` element, an `aria-controls` or `data-target` naming the panel, or a `data-tab` button) and an inline script that assigns `.hidden` or calls `removeAttribute("hidden")` or `toggleAttribute("hidden")`. The reader clicks the control and sees the panel, so it is treated as visible UI, and a stylesheet rule such as `section[hidden] { display: none }` adds no second finding for it. The trade-off: paraphrased instructions placed in such a panel are only LOW unless they match an injection pattern; any injection phrase, a `hidden` element without one of these roles, a missing control or script, and inline hiding styles stay HIGH. Markdown with raw HTML is not covered by this rule.
+**Script-toggled UI panels and benign styling (HTML and DOCX).** A `hidden` HTML element with a UI panel role (`tabpanel`, `dialog`, `alertdialog`, `menu`, `tooltip`)—or a container role (`region`, `group`, `status`, `alert`, `navigation`, `complementary`) explicitly named by `aria-controls` or `data-target`, its `hidden`-only nested children, or a short `hidden` button/menuitem/status control—is reported as LOW instead of HIGH when only `hidden` hides it and the page has both visible controls and an inline `hidden`-toggling script. An element with `hidden`, `id`, and a UI role referenced in that inline script drops to MEDIUM, and short (`< 8` words) hidden HTML labels without injection or AI-instruction wording drop to MEDIUM. White text on a non-white background, `color: transparent` with `background-clip: text` on a gradient, and benign `@media print { display: none }` rules are treated as visible UI (the same dark-background exemption applies to DOCX `w:shd`, `w:highlight`, table headers, and shapes). Any injection phrase or instruction-like wording aimed at an AI stays HIGH in every container and hiding method. Markdown with raw HTML is not covered by the script-toggled rule.
 
 ### Unscannable files count as HIGH
 
@@ -280,4 +280,20 @@ Causes of the 44 false positives (one cause per file):
 - 3 PDF files: a page number outside the page box, a fully transparent emoji, a reader's own annotation.
 - 3 single files: a bilingual page that hides one language, long alt text on screenshots, a one-character hidden Word run.
 
-Limits: this measures false positives only. Detection (recall) is covered only by the synthetic fixtures in the tests; no real-world labelled set exists. The corpus is one person's documents, so other users will see other rates. The thresholds are heuristics, and the triage (false or true positive) was done by one reviewer, an AI agent, who read each finding locally.
+### After tightening (2026-12-05)
+
+Re-measured on HTML and DOCX (60 files each) after tightening, with `HIGH` false positives before vs after:
+
+- **Same seed (`20261205`, optimistic — rules were designed on it):** rebuilt candidate pools (203 HTML, 282 DOCX) gave HTML `12 -> 3` HIGH of 60 (`3` remaining: saved web-app `display:none`/`opacity:0` blocks without visible toggle controls) and DOCX `1 -> 0` HIGH of 60 (`2 -> 0` MEDIUM). Rebuilt baseline counts differed slightly from the `20842f6` run above (13 and 4 HIGH).
+- **Out of sample (seed `20261206`, excluding first sample):** HTML `3 -> 1` HIGH of 60 (1 remaining: saved web-app `display:none` blocks); DOCX `3 -> 3` HIGH of 60 (1 unscannable OLE2 `.doc`-format file + 2 files with 2–4 boundary `U+200B` characters). All HIGH and MEDIUM findings in both sets were triaged as false positives (0 true positives).
+
+Changed rules (injection phrases and AI-instruction wording stay HIGH in every case):
+
+- HTML script-toggled UI: added `aria-controls`/`data-target` container roles, nested `hidden` sub-elements, and short `hidden` buttons/status elements (LOW), plus script-referenced `hidden` UI regions (MEDIUM).
+- HTML short UI labels: hidden HTML elements under 8 alpha words without instruction wording drop to MEDIUM.
+- HTML `@media print`: print-only `display: none` rules are not treated as screen-hidden.
+- HTML/DOCX white or gradient-clipped text: white text on non-white backgrounds/shading/table headers and `background-clip: text` gradients are not flagged as hidden.
+- DOCX 1-char runs & non-prose metadata: contiguous hidden runs join per paragraph (1-char benign runs -> LOW); long non-prose OOXML properties -> LOW.
+- Control characters: boundary `U+FEFF` BOM -> LOW; single boundary `U+200B` -> MEDIUM; word-splitting or BiDi controls stay HIGH.
+
+Limits: the first sample is optimistic because rules were designed on it; detection recall is tested only on synthetic fixtures; the corpus is one person's documents; triage was done by one reviewer, an AI agent, reading findings locally.
